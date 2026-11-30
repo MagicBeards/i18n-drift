@@ -167,6 +167,22 @@ def test_a_faithful_translation_is_not_flagged(tmp_path: Path):
     assert [k for k in kinds(report) if k[0] == "structure"] == []
 
 
+def test_fingerprint_ignores_hashes_inside_code_fences(tmp_path: Path):
+    """A YAML or shell comment is not a heading; counting it compares code samples."""
+    fenced = write(
+        tmp_path,
+        "a.md",
+        "# Title\n\n```yaml\n# a comment\n# another comment\n```\n",
+    )
+    plain = write(tmp_path, "b.md", "# Title\n\n```yaml\nkey: value\n```\n")
+    assert structural_fingerprint(fenced)[0] == 1
+    assert structural_fingerprint(fenced) == structural_fingerprint(plain)
+
+
+def test_fingerprint_ignores_links_inside_code_fences(tmp_path: Path):
+    fenced = write(tmp_path, "a.md", "```\n[not a link](x)\n```\n")
+    assert structural_fingerprint(fenced)[2] == 0
+
 def test_fingerprint_counts_structure_not_content(tmp_path: Path):
     a = write(tmp_path, "a.md", "# H\n\ntext\n\n```py\nx\n```\n[link](http://x)\n")
     b = write(tmp_path, "b.md", "# 题\n\n正文\n\n```py\nx\n```\n[链接](http://x)\n")

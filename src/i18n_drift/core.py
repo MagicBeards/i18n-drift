@@ -167,9 +167,24 @@ def structural_fingerprint(path: Path) -> tuple[int, int, int]:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return (0, 0, 0)
-    headings = sum(1 for line in text.splitlines() if re.match(r"^#{1,6}\s", line))
-    fences = text.count("```")
-    links = len(re.findall(r"\]\([^)]+\)", text))
+    headings = 0
+    fences = 0
+    links = 0
+    in_fence = False
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith("```"):
+            fences += 1
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            # A comment inside a YAML or shell block starts with `#` and is not
+            # a heading; counting it made the comparison depend on code samples
+            # rather than on document structure.
+            continue
+        if re.match(r"^#{1,6}\s", line):
+            headings += 1
+        links += len(re.findall(r"\]\([^)]+\)", line))
     return (headings, fences, links)
 
 
