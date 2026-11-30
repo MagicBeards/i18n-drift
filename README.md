@@ -56,10 +56,24 @@ the tool needing to read either language.
 
 ## Install
 
+Not on PyPI yet. From a checkout:
+
 ```bash
-uvx i18n-drift          # run without installing
-pipx install i18n-drift # or keep the command around
+git clone https://github.com/MagicBeards/i18n-drift
+cd i18n-drift
+pip install .            # or: pipx install .
 ```
+
+Or let pip clone for you:
+
+```bash
+pipx install git+https://github.com/MagicBeards/i18n-drift
+```
+
+The first form is the one CI exercises on Linux, macOS and Windows, so it is the
+one known to work; the second is ordinary pip behaviour but has not been run
+here. Once the package is published, `pipx install i18n-drift` will be the short
+form.
 
 No dependencies outside the standard library.
 
