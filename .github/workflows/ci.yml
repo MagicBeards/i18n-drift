@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.9", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest
+          python -m pip install -e .
+      - name: Test
+        run: python -m pytest tests/ -q
+
+  end-to-end:
+    name: end-to-end on a real repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e .
+
+      # A fixture shaped like a real multi-locale tree: one generated directory
+      # that must be excluded, one translated page, one missing, one orphan.
+      - name: Build a fixture repository
+        run: |
+          mkdir -p demo/docs/ref demo/docs/zh
+          git init -q demo
+          git -C demo config user.email t@example.com
+          git -C demo config user.name t
+          printf '# A\n' > demo/docs/a.md
+          printf '# B\n' > demo/docs/b.md
+          printf '# ref\n' > demo/docs/ref/generated.md
+          printf '# A\n' > demo/docs/zh/a.md
+          printf '# Gone\n' > demo/docs/zh/gone.md
+          git -C demo add -A
+          git -C demo commit -qm fixture
+
+      - name: Drift is found, and generated pages are not counted
+        run: |
+          set +e
+          i18n-drift demo --json > out.json
+          code=$?
+          set -e
+          test "$code" = "1" || { echo "expected exit 1, got $code"; exit 1; }
+          python - <<'PY'
+          import json
+          p = json.load(open("out.json"))
+          assert p["source_pages"] == 2, p["source_pages"]
+          assert p["excluded"] == 1, p["excluded"]
+          assert p["counts"]["missing"] == 1, p["counts"]
+          assert p["counts"]["orphan"] == 1, p["counts"]
+          print("findings:", p["counts"])
+          PY
+
+      - name: A clean tree exits zero
+        run: |
+          mkdir -p clean/docs/zh
+          printf '# A\n' > clean/docs/a.md
+          printf '# A\n' > clean/docs/zh/a.md
+          i18n-drift clean --no-structure --quiet-notes
