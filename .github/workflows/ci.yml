@@ -13,8 +13,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # ubuntu-latest is 24.04, whose toolcache no longer carries Python 3.9,
+        # so the oldest supported version is exercised on 22.04 instead.
         os: [ubuntu-latest, windows-latest, macos-latest]
         python: ["3.9", "3.12"]
+        exclude:
+          - os: ubuntu-latest
+            python: "3.9"
+        include:
+          - os: ubuntu-22.04
+            python: "3.9"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
