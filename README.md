@@ -1,0 +1,121 @@
+# i18n-drift
+
+Find translated documentation that has fallen behind its source language.
+
+A project translates its docs into six languages. The English source keeps
+moving. Nothing tells anyone which translations are now wrong, so a translated
+page keeps confidently describing behaviour that changed four months ago. That is
+the problem this checks for.
+
+```console
+$ i18n-drift
+source pages: 38   locales: ja (38), ko (38), zh (38)
+excluded as generated: 248 pages
+
+missing (3):
+  ja/sandbox/custom-providers.md
+      source page has no translation
+  ko/sandbox/custom-providers.md
+      source page has no translation
+  zh/sandbox/custom-providers.md
+      source page has no translation
+
+orphan (3):
+  ja/sessions.md
+      translation has no source page; the source was renamed or removed
+
+stale (3):
+  ja/sandbox/clients.md
+      source changed 12d after this translation
+```
+
+That output is from `openai/openai-agents-python` in November 2026, and all three
+findings are real: the source page exists with no translation, `docs/sessions.md`
+was restructured into `docs/sessions/` leaving three translated copies stranded,
+and the English `sandbox/clients.md` moved twelve days after its translations did.
+
+## Why this is not a directory diff
+
+Three things make the naive version useless, and each one is the reason for a
+design decision here.
+
+**Generated pages are not prose.** That repository has 286 source pages; 248 of
+them live under `ref/` and are generated from docstrings. They are not translated
+on purpose. Counting them as missing buries the one page that really is missing,
+so generated content is excluded by default. Without that, the first run reports
+249 problems and nobody runs it twice.
+
+**Bulk-generated translations have no per-file staleness.** When a locale is
+produced in one commit, every file carries the same timestamp, and "source is
+newer than translation" says nothing. The tool detects that and says so, instead
+of printing a table of identical dates.
+
+**A translation can be present, current, and still wrong.** Comparing heading and
+code-fence counts catches a translation written once and never revisited, without
+the tool needing to read either language.
+
+## Install
+
+```bash
+uvx i18n-drift          # run without installing
+pipx install i18n-drift # or keep the command around
+```
+
+No dependencies outside the standard library.
+
+## Use
+
+```bash
+i18n-drift                       # check ./docs
+i18n-drift path/to/repo          # check another checkout
+i18n-drift --json                # machine-readable, for CI
+i18n-drift --locale zh --locale ja
+```
+
+Exit code is `0` when nothing drifts and `1` when something does, so it works as
+a gate. `2` means the command was wrong, not the docs.
+
+| Flag | Meaning |
+| --- | --- |
+| `--docs-dir DIR` | documentation directory inside the repo (default `docs`) |
+| `--locale LANG` | only check this locale; repeatable |
+| `--exclude SUBSTR` | skip paths containing this; repeatable or comma separated. Replaces the default set |
+| `--no-structure` | skip the heading and code-fence comparison |
+| `--json` | emit JSON instead of text |
+| `--quiet-notes` | hide what could not be measured |
+
+The defaults exclude `ref/`, `reference/`, `api/`, `_generated/`, `generated/`
+and any path containing `changelog`. If your generated pages live somewhere else,
+pass `--exclude`.
+
+## In CI
+
+```yaml
+- uses: MagicBeards/i18n-drift@v1
+  with:
+    docs-dir: docs
+    fail-on: missing,orphan
+```
+
+Or without the action:
+
+```yaml
+- run: pipx run i18n-drift --json > i18n-drift.json
+```
+
+`stale` and `structure` findings are advisory in most projects — a translation
+being a few days behind is normal. `missing` and `orphan` usually are not: an
+orphan means the source was renamed and the translated copy is now shipping as
+documentation for a page that no longer exists.
+
+## What it does not do
+
+- **It does not translate.** Nothing here calls a model.
+- **It cannot read the translation.** Structure and commit times only, so a
+  faithful translation of an outdated source still looks current.
+- **It has no opinion about whether a page should be translated at all.** Exclude
+  what you do not want translated.
+
+## Licence
+
+MIT.
