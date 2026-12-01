@@ -156,6 +156,95 @@ def discover(
     return by_locale, source, excluded
 
 
+def heading_identities(path: Path) -> list[tuple[int, str, str]]:
+    """Return (level, identity, source text) for each heading outside a code fence.
+
+    The identity is what survives translation. Translations in the wild carry an
+    explicit ``{#anchor}`` on each heading, which is language-independent; when it
+    is absent the English slug is used, so a source heading still matches a
+    translation that has neither. Comparing identities rather than counts is what
+    turns "11 versus 9" into "these two sections are missing"."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+
+    out: list[tuple[int, str, str]] = []
+    in_fence = False
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        match = re.match(r"^(#{1,6})\s+(.*)$", line)
+        if not match:
+            continue
+        level = len(match.group(1))
+        heading = match.group(2).strip()
+        anchor_match = re.search(r"\{#([A-Za-z0-9_-]+)\}\s*$", heading)
+        if anchor_match:
+            identity = anchor_match.group(1)
+            text_part = heading[: anchor_match.start()].strip()
+        else:
+            identity = _slug(heading)
+            text_part = heading
+        out.append((level, identity, text_part))
+    return out
+
+
+def _slug(text: str) -> str:
+    """Lowercase, drop punctuation, spaces to dashes - the usual anchor form.
+
+    Underscores are kept: they survive into the anchors these generators emit
+    (``when-to-use-input_type``), so stripping them would make every heading whose
+    text contains an identifier look missing.
+    """
+    lowered = text.strip().lower()
+    lowered = re.sub(r"[^a-z0-9\s_-]", "", lowered)
+    return re.sub(r"[\s]+", "-", lowered).strip("-")
+
+
+def missing_headings(source: Path, translation: Path) -> list[str]:
+    """Headings the source has and the translation does not, by identity.
+
+    Returns the source text of each missing heading, so a report can name the
+    section instead of reporting a count difference the reader has to chase.
+
+    Two limits, both deliberate:
+
+    * Only headings below the page title are compared. A title carries no anchor
+      and its text differs by language, so it can never be matched by identity;
+      the count comparison covers it instead.
+    * If the translation offers no identifiable heading at all - no ``{#anchor}``
+      and non-Latin text, which slugs to the empty string - nothing is claimed.
+      Comparing against an empty set would call every heading missing, and a
+      silent fallback to a count is weaker but cannot name the wrong section.
+    """
+    translated = {
+        identity
+        for level, identity, _ in heading_identities(translation)
+        if level >= 2 and identity
+    }
+    if not translated:
+        return []
+    # A generator disambiguates two headings with the same slug by appending a
+    # counter, so a page with both "# Concepts" and "## Concepts" emits
+    # `{#concepts}` and `{#concepts_1}`. Matching the bare slug against that set
+    # would report the second one missing on every page that repeats a word.
+    out: list[str] = []
+    for level, identity, text in heading_identities(source):
+        if level < 2 or not identity:
+            continue
+        if identity in translated:
+            continue
+        if any(entry.startswith(identity + "_") and entry[len(identity) + 1 :].isdigit() for entry in translated):
+            continue
+        out.append("#" * level + " " + text)
+    return out
+
+
 def structural_fingerprint(path: Path) -> tuple[int, int, int]:
     """Count headings, code fences and links, which should survive translation.
 
@@ -292,10 +381,22 @@ def check(
                 loc_fp = structural_fingerprint(docs_root / locale / path)
                 if src_fp == (0, 0, 0) and loc_fp == (0, 0, 0):
                     continue
-                # Headings are the signal; fences and links are corroborating
-                # evidence and are allowed to differ a little because translators
-                # legitimately reflow examples.
-                if abs(src_fp[0] - loc_fp[0]) >= 2 or abs(src_fp[1] - loc_fp[1]) >= 4:
+                # A named section is the useful report; a count difference is the
+                # fallback for a translation that carries no anchors, where the
+                # headings cannot be matched up by identity at all.
+                missing = missing_headings(docs_root / path, docs_root / locale / path)
+                if missing:
+                    listed = ", ".join(missing[:4])
+                    more = f" (+{len(missing) - 4} more)" if len(missing) > 4 else ""
+                    report.findings.append(
+                        Finding(
+                            kind="structure",
+                            path=path,
+                            locale=locale,
+                            detail=f"missing section(s): {listed}{more}",
+                        )
+                    )
+                elif abs(src_fp[0] - loc_fp[0]) >= 2 or abs(src_fp[1] - loc_fp[1]) >= 4:
                     report.findings.append(
                         Finding(
                             kind="structure",

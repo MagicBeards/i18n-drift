@@ -16,7 +16,14 @@ from pathlib import Path
 import pytest
 
 from i18n_drift.cli import main
-from i18n_drift.core import DEFAULT_EXCLUDE, check, discover, structural_fingerprint
+from i18n_drift.core import (
+    DEFAULT_EXCLUDE,
+    check,
+    discover,
+    heading_identities,
+    missing_headings,
+    structural_fingerprint,
+)
 
 
 def write(root: Path, rel: str, text: str = "# Title\n\nbody\n") -> Path:
@@ -315,3 +322,49 @@ def test_locale_filter_limits_what_is_checked(tmp_path: Path):
         },
     )
     assert main([str(tmp_path), "--no-structure", "--quiet-notes", "--locale", "zh"]) == 0
+
+
+# --- named missing sections ----------------------------------------------------
+
+
+def test_missing_sections_are_named_not_counted(tmp_path: Path):
+    """The shape this was built for: an English source and a translation that
+    carries ``{#anchor}`` ids, which are language-independent and therefore the
+    key the comparison can actually use."""
+    source = (
+        "# Sandbox clients\n\n"
+        "## Decision guide\n\n"
+        "### Upgrade Docker storage mounts\n\n"
+        "## External providers\n"
+    )
+    translated = "# 沙箱客户端\n\n## 决策指南 {#decision-guide}\n"
+    make_repo(tmp_path, {"docs/a.md": source, "docs/zh/a.md": translated})
+
+    report = check(tmp_path)
+    detail = next(f.detail for f in report.findings if f.kind == "structure")
+    assert "### Upgrade Docker storage mounts" in detail
+    assert "## External providers" in detail
+    assert "headings" not in detail
+
+
+def test_a_translation_without_anchors_falls_back_to_a_count(tmp_path: Path):
+    """Non-Latin text with no anchor slugs to the empty string, so identity
+    matching would call every heading missing. A count is weaker and honest."""
+    source = "# One\n\n## Two\n\n## Three\n\n## Four\n"
+    translated = "# 一\n\n## 二\n"
+    make_repo(tmp_path, {"docs/a.md": source, "docs/zh/a.md": translated})
+
+    report = check(tmp_path)
+    detail = next(f.detail for f in report.findings if f.kind == "structure")
+    assert "headings" in detail
+    assert "missing section" not in detail
+
+
+def test_headings_inside_fences_are_not_sections(tmp_path: Path):
+    fenced = write(
+        tmp_path,
+        "a.md",
+        "# Title\n\n```yaml\n# not a section\n```\n",
+    )
+    identities = [identity for _, identity, _ in heading_identities(fenced)]
+    assert identities == ["title"]
