@@ -117,6 +117,16 @@ def _split_locale(rel_path: str) -> tuple[str | None, str]:
     return None, rel_path
 
 
+def _looks_like_locale(name: str) -> bool:
+    """Two lowercase letters, optionally with a region: ``zh``, ``zh-CN``, ``pt-BR``."""
+    return bool(_LOCALE_RE.match(name))
+
+
+def _could_be_locale_code(name: str) -> bool:
+    """Three lowercase letters: an ISO 639-2 code such as ``tlh``, but also ``api``."""
+    return bool(re.fullmatch(r"[a-z]{3}", name))
+
+
 def discover(
     docs_root: Path,
     *,
@@ -127,31 +137,79 @@ def discover(
 
     Returns ``(by_locale, source_paths, excluded_count)`` where ``by_locale`` maps
     a locale name to the set of page paths that exist under it.
-    """
-    by_locale: dict[str, set[str]] = {}
-    source: set[str] = set()
-    excluded = 0
 
+    A directory is treated as a locale on two different signals, because the name
+    alone is not enough in either direction. ``zh`` and ``pt-BR`` are unambiguous.
+    A three-letter code such as ``tlh`` is also a locale but looks exactly like a
+    content directory such as ``api`` or ``cli``, so it only counts when one of its
+    files also exists at the docs root - a translation mirrors the source tree,
+    an ordinary subdirectory does not.
+    """
+    all_files: list[str] = []
     for dirpath, dirnames, filenames in os.walk(docs_root):
         dirnames.sort()
         for name in sorted(filenames):
             if not name.lower().endswith(DOC_SUFFIXES):
                 continue
             full = Path(dirpath) / name
-            rel = full.relative_to(docs_root).as_posix()
-            locale, inner = _split_locale(rel)
-            if locale is not None and locales is not None and locale not in locales:
-                # A directory that looks like a locale but was not asked for is
-                # skipped, not reclassified as source: treating docs/ja/x.md as a
-                # source page would report it as missing from docs/zh/.
-                continue
-            if _is_excluded(inner, exclude):
+            all_files.append(full.relative_to(docs_root).as_posix())
+
+    root_files = {path for path in all_files if "/" not in path}
+
+    by_first: dict[str, list[str]] = {}
+    for path in all_files:
+        head, sep, tail = path.partition("/")
+        if sep:
+            by_first.setdefault(head, []).append(tail)
+
+    by_locale: dict[str, set[str]] = {}
+    source: set[str] = set()
+    excluded = 0
+
+    def classify(directory: str, inner: list[str]) -> str:
+        """Return ``locale``, ``source`` or ``skip`` for one top-level directory."""
+        looks = _looks_like_locale(directory)
+        maybe = _could_be_locale_code(directory) and any(path in root_files for path in inner)
+        if locales is not None:
+            if directory in locales:
+                return "locale"
+            # A directory that would have been a locale but was not asked for is
+            # skipped, not reclassified as source: treating docs/ja/x.md as a
+            # source page would report it as missing from docs/zh/.
+            return "skip" if (looks or maybe) else "source"
+        return "locale" if (looks or maybe) else "source"
+
+    for path in sorted(root_files):
+        if _is_excluded(path, exclude):
+            excluded += 1
+            continue
+        source.add(path)
+
+    for directory, inner in sorted(by_first.items()):
+        if _is_excluded(directory + "/", exclude):
+            # Generated trees such as `ref/` mirror the source filenames, which
+            # would otherwise make them look exactly like a translation.
+            excluded += len(inner)
+            continue
+        kind = classify(directory, inner)
+        if kind == "skip":
+            continue
+        if kind == "source":
+            # An ordinary subdirectory: its pages are source content, and keep
+            # their prefix so they still compare against the same path in a
+            # locale that has translated them.
+            for path in inner:
+                full = f"{directory}/{path}"
+                if _is_excluded(full, exclude):
+                    excluded += 1
+                    continue
+                source.add(full)
+            continue
+        for path in inner:
+            if _is_excluded(path, exclude):
                 excluded += 1
                 continue
-            if locale is None:
-                source.add(rel)
-            else:
-                by_locale.setdefault(locale, set()).add(inner)
+            by_locale.setdefault(directory, set()).add(path)
 
     return by_locale, source, excluded
 
@@ -206,6 +264,38 @@ def _slug(text: str) -> str:
     return re.sub(r"[\s]+", "-", lowered).strip("-")
 
 
+def _all_headings_anchored(path: Path) -> bool:
+    """Whether every heading below the title carries an explicit ``{#anchor}``.
+
+    This is the gate for identity matching. Without it, a translation that uses
+    no anchors still produces a slug from the Latin words inside a non-Latin
+    heading - ``## مراقبة المقاييس باستخدام Grafana`` slugs to ``grafana`` - which
+    is a real string that will never match the source's
+    ``metrics-monitoring-with-grafana``, so every such section would be reported
+    missing.
+    """
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    in_fence = False
+    saw_heading = False
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        match = re.match(r"^(#{1,6})\s+(.*)$", line)
+        if not match or len(match.group(1)) < 2:
+            continue
+        saw_heading = True
+        if not re.search(r"\{#[A-Za-z0-9_-]+\}\s*$", match.group(2)):
+            return False
+    return saw_heading
+
+
 def missing_headings(source: Path, translation: Path) -> list[str]:
     """Headings the source has and the translation does not, by identity.
 
@@ -217,18 +307,19 @@ def missing_headings(source: Path, translation: Path) -> list[str]:
     * Only headings below the page title are compared. A title carries no anchor
       and its text differs by language, so it can never be matched by identity;
       the count comparison covers it instead.
-    * If the translation offers no identifiable heading at all - no ``{#anchor}``
-      and non-Latin text, which slugs to the empty string - nothing is claimed.
-      Comparing against an empty set would call every heading missing, and a
-      silent fallback to a count is weaker but cannot name the wrong section.
+    * Nothing is claimed unless every heading below the title in the translation
+      carries an explicit ``{#anchor}``. A translation that uses none still
+      slugs the Latin words inside its headings, and matching against those
+      would name sections that are present. Falling back to a count is weaker
+      but cannot name the wrong section.
     """
+    if not _all_headings_anchored(translation):
+        return []
     translated = {
         identity
         for level, identity, _ in heading_identities(translation)
         if level >= 2 and identity
     }
-    if not translated:
-        return []
     # A generator disambiguates two headings with the same slug by appending a
     # counter, so a page with both "# Concepts" and "## Concepts" emits
     # `{#concepts}` and `{#concepts_1}`. Matching the bare slug against that set
@@ -329,6 +420,17 @@ def is_git_repo(path: Path) -> bool:
     return out.returncode == 0 and out.stdout.strip() == "true"
 
 
+def _exists_at_repo_root(repo: Path, relative_path: str) -> bool:
+    """Whether a translated page's source sits at the repository root instead.
+
+    Only top-level paths are checked: a nested path would have to mirror the docs
+    tree, which is what the docs-root comparison already covers.
+    """
+    if "/" in relative_path:
+        return False
+    return (repo / relative_path).is_file()
+
+
 def check(
     repo: Path,
     *,
@@ -365,6 +467,11 @@ def check(
                 )
             )
         for path in sorted(pages - source):
+            if _exists_at_repo_root(repo, path):
+                # docs/zh-CN/README.md translating the repository README is a
+                # common shape; the source lives outside the docs tree, so this
+                # is not an orphan and calling it one is noise.
+                continue
             report.findings.append(
                 Finding(
                     kind="orphan",

@@ -368,3 +368,70 @@ def test_headings_inside_fences_are_not_sections(tmp_path: Path):
     )
     identities = [identity for _, identity, _ in heading_identities(fenced)]
     assert identities == ["title"]
+
+
+# --- locale detection beyond the two-letter form -------------------------------
+
+
+def test_a_three_letter_code_is_a_locale_only_when_it_mirrors_the_source(tmp_path: Path):
+    """`tlh` is a language; `api` is a directory. The name alone cannot say."""
+    make_repo(
+        tmp_path,
+        {
+            "docs/guide.md": "# A\n",
+            "docs/tlh/guide.md": "# A\n",   # mirrors the source: a locale
+            "docs/sdk/other.md": "# A\n",   # does not mirror it: content
+        },
+    )
+    by_locale, source, _ = discover(tmp_path / "docs")
+    assert "tlh" in by_locale
+    assert "sdk" not in by_locale
+    assert "sdk/other.md" in source
+
+
+def test_a_generated_directory_is_excluded_before_it_is_classified(tmp_path: Path):
+    """`ref/` mirrors the source filenames, so it looks exactly like a translation."""
+    make_repo(
+        tmp_path,
+        {
+            "docs/guide.md": "# A\n",
+            "docs/ref/guide.md": "# A\n",
+            "docs/zh/guide.md": "# A\n",
+        },
+    )
+    by_locale, source, excluded = discover(tmp_path / "docs")
+    assert set(by_locale) == {"zh"}
+    assert source == {"guide.md"}
+    assert excluded == 1
+
+
+def test_a_locale_page_translating_a_root_file_is_not_an_orphan(tmp_path: Path):
+    """docs/zh/README.md usually translates the repository README, not a docs page."""
+    write(tmp_path, "README.md", "# Project\n")
+    make_repo(tmp_path, {"docs/a.md": "# A\n", "docs/zh/a.md": "# A\n", "docs/zh/README.md": "# 项目\n"})
+    report = check(tmp_path, compare_structure=False)
+    assert [f for f in report.findings if f.kind == "orphan"] == []
+
+
+def test_a_nested_locale_page_with_no_source_is_still_an_orphan(tmp_path: Path):
+    make_repo(tmp_path, {"docs/a.md": "# A\n", "docs/zh/gone/x.md": "# Gone\n"})
+    report = check(tmp_path, compare_structure=False)
+    assert ("orphan", "zh", "gone/x.md") in kinds(report)
+
+
+def test_latin_words_inside_a_foreign_heading_do_not_enable_identity_matching(tmp_path: Path):
+    """`## مراقبة Grafana` slugs to `grafana`, which will never match the source."""
+    # Counts differ by two, so the fallback has something to say; the point is
+    # that it does not name sections, because the translation has no anchors.
+    source = (
+        "# Title\n\n## Metrics with Grafana\n\n## Deployment\n"
+        "\n## Storage\n\n## Networking\n"
+    )
+    translated = "# 标题\n\n## مراقبة Grafana\n\n## النشر\n"
+    make_repo(tmp_path, {"docs/a.md": source, "docs/zh/a.md": translated})
+
+    report = check(tmp_path)
+    details = [f.detail for f in report.findings if f.kind == "structure"]
+    # Falls back to a count rather than naming sections that are present.
+    assert details
+    assert all("missing section" not in d for d in details)

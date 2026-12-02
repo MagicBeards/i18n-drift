@@ -122,6 +122,35 @@ being a few days behind is normal. `missing` and `orphan` usually are not: an
 orphan means the source was renamed and the translated copy is now shipping as
 documentation for a page that no longer exists.
 
+## How it decides what a locale is
+
+A directory under `docs/` is treated as a translation on two different signals,
+because the name alone is not enough in either direction:
+
+- `zh`, `zh-CN`, `pt-BR` — two letters, optionally with a region. Unambiguous.
+- A three-letter code such as `tlh`, but **only** when one of its files also
+  exists at the docs root. A translation mirrors the source tree; an ordinary
+  directory such as `sdk/` does not, even though it looks the same.
+- Anything in `--exclude` (`ref/`, `api/`, `_generated/` …) is skipped before
+  classification. A generated tree mirrors the source filenames, so without this
+  it is indistinguishable from a translation.
+
+A translated `README.md` or `CONTRIBUTING.md` whose English original lives at the
+repository root rather than in `docs/` is not reported as an orphan.
+
+## Named sections depend on anchors
+
+When a translation puts an explicit `{#anchor}` on its headings, the report names
+the missing sections: `missing section(s): ### Apache Airflow`. Anchors are
+language-independent, so they are the only key that survives translation.
+
+When a translation has no anchors, that comparison is abandoned and the report
+falls back to a heading count. This is deliberate and it is weaker: without
+anchors the only available signal is the Latin words inside a foreign heading
+(`## مراقبة Grafana` slugs to `grafana`), which will never match the source and
+would name every section as missing. A count cannot tell you which section is
+absent, but it will not tell you the wrong one.
+
 ## What it does not do
 
 - **It does not translate.** Nothing here calls a model.
