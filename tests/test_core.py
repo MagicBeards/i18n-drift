@@ -435,3 +435,36 @@ def test_latin_words_inside_a_foreign_heading_do_not_enable_identity_matching(tm
     # Falls back to a count rather than naming sections that are present.
     assert details
     assert all("missing section" not in d for d in details)
+
+
+def test_a_two_letter_content_directory_is_not_a_locale(tmp_path: Path):
+    """`ui`, `js` and `go` match the locale pattern exactly as `zh` and `ja` do.
+
+    Treating one as a locale makes every source page look untranslated: on
+    pydantic-ai, `docs/ui/` produced 308 findings, all wrong.
+    """
+    make_repo(
+        tmp_path,
+        {
+            "docs/guide.md": "# A\n",
+            "docs/ui/button.md": "# A\n",
+            "docs/js/client.md": "# A\n",
+            "docs/go/server.md": "# A\n",
+            "docs/zh/guide.md": "# A\n",
+        },
+    )
+    by_locale, source, _ = discover(tmp_path / "docs")
+    assert set(by_locale) == {"zh"}
+    assert {"ui/button.md", "js/client.md", "go/server.md"} <= source
+
+
+def test_a_regional_code_is_matched_on_its_language_part(tmp_path: Path):
+    make_repo(
+        tmp_path,
+        {"docs/a.md": "# A\n", "docs/pt-BR/a.md": "# A\n", "docs/xx-YY/a.md": "# A\n"},
+    )
+    by_locale, source, _ = discover(tmp_path / "docs")
+    assert "pt-BR" in by_locale
+    # `xx` is not a language code, so the regional directory is content.
+    assert "xx-YY" not in by_locale
+    assert "xx-YY/a.md" in source

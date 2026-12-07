@@ -127,10 +127,13 @@ documentation for a page that no longer exists.
 A directory under `docs/` is treated as a translation on two different signals,
 because the name alone is not enough in either direction:
 
-- `zh`, `zh-CN`, `pt-BR` — two letters, optionally with a region. Unambiguous.
-- A three-letter code such as `tlh`, but **only** when one of its files also
-  exists at the docs root. A translation mirrors the source tree; an ordinary
-  directory such as `sdk/` does not, even though it looks the same.
+- `zh`, `zh-CN`, `pt-BR` — a **known language code**, optionally with a region.
+  The pattern alone is not enough: `ui`, `js`, `go` and `db` match it exactly as
+  well as `zh` and `ja` do. On pydantic-ai, `docs/ui/` was read as a locale and
+  every one of 308 source pages was reported as untranslated.
+- A three-letter code such as `tlh`, either because it is a known ISO 639-2 code
+  or because one of its files also exists at the docs root. A translation mirrors
+  the source tree; an ordinary directory such as `sdk/` does not.
 - Anything in `--exclude` (`ref/`, `api/`, `_generated/` …) is skipped before
   classification. A generated tree mirrors the source filenames, so without this
   it is indistinguishable from a translation.

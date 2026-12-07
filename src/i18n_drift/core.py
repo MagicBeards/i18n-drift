@@ -36,6 +36,22 @@ from pathlib import Path
 # script suffix: zh, zh-CN, pt-BR, sr-Latn, zh-Hans-CN.
 _LOCALE_RE = re.compile(r"^[a-z]{2}(?:[-_](?:[A-Za-z]{2,4}|[A-Z][a-z]{3})){0,2}$")
 
+# Language codes that actually get used for documentation. The pattern above
+# cannot tell `zh` from `ui`, `js` or `go`, and a real repository with docs/ui/
+# made the tool report every source page as untranslated - 308 findings on
+# pydantic-ai, all wrong. A curated list is auditable; a heuristic over two-letter
+# names is not.
+_KNOWN_LOCALE_CODES = frozenset(
+    """
+    ar bg bn ca cs cy da de el en eo es et eu fa fi fil fr ga gl gu he hi hr hu
+    hy id is it ja ka kk km kn ko lt lv mk ml mn mr ms my ne nl no pa pl ps pt
+    ro ru si sk sl sq sr sv sw ta te th tl tr uk ur uz vi zh zu
+    """.split()
+)
+
+# Three-letter ISO 639-2 codes, which is where a language like Klingon lives.
+_KNOWN_LOCALE_CODES_3 = frozenset("tlh haw yue nan".split())
+
 # Content that is generated rather than written, and therefore never translated.
 # A repo can override this, but the default has to be useful or the first run
 # reports hundreds of false positives and nobody runs it twice.
@@ -118,8 +134,15 @@ def _split_locale(rel_path: str) -> tuple[str | None, str]:
 
 
 def _looks_like_locale(name: str) -> bool:
-    """Two lowercase letters, optionally with a region: ``zh``, ``zh-CN``, ``pt-BR``."""
-    return bool(_LOCALE_RE.match(name))
+    """A known language code, optionally with a region: ``zh``, ``zh-CN``, ``pt-BR``.
+
+    The bare pattern is not enough: ``ui``, ``js``, ``go`` and ``db`` match it
+    exactly as well as ``zh`` and ``ja`` do, and treating a content directory as a
+    locale makes every source page look untranslated.
+    """
+    if not _LOCALE_RE.match(name):
+        return False
+    return name.split("-")[0].split("_")[0].lower() in _KNOWN_LOCALE_CODES
 
 
 def _could_be_locale_code(name: str) -> bool:
@@ -168,7 +191,8 @@ def discover(
 
     def classify(directory: str, inner: list[str]) -> str:
         """Return ``locale``, ``source`` or ``skip`` for one top-level directory."""
-        looks = _looks_like_locale(directory)
+        bare = re.split(r"[-_]", directory)[0].lower()
+        looks = _looks_like_locale(directory) or bare in _KNOWN_LOCALE_CODES_3
         maybe = _could_be_locale_code(directory) and any(path in root_files for path in inner)
         if locales is not None:
             if directory in locales:
