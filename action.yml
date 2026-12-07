@@ -54,7 +54,7 @@ runs:
         IN_FAIL_ON: ${{ inputs.fail-on }}
         IN_JSON_FILE: ${{ inputs.json-file }}
       run: |
-        set -euo pipefail
+        set -uo pipefail
         args=( "$IN_PATH" --docs-dir "$IN_DOCS_DIR" --json )
         IFS=',' read -ra langs <<< "$IN_LOCALE"
         for l in "${langs[@]}"; do
@@ -65,26 +65,32 @@ runs:
           args+=( --exclude "$IN_EXCLUDE" )
         fi
 
-        set +e
-        report="$(python -m i18n_drift.cli "${args[@]}")"
-        set -e
-        echo "$report"
+        # The tool exits 1 when it finds drift, which is expected here: the
+        # decision about whether that fails the step is made below, against the
+        # kinds the caller named.
+        report_file="$(mktemp)"
+        python -m i18n_drift.cli "${args[@]}" > "$report_file" || true
+        cat "$report_file"
 
         if [ -n "$IN_JSON_FILE" ]; then
-          printf '%s\n' "$report" > "$IN_JSON_FILE"
+          cp "$report_file" "$IN_JSON_FILE"
         fi
 
-        # The step fails on the kinds the caller named, not on everything: a
-        # translation a few days behind is normal, an orphan shipping as
-        # documentation is not.
-        python - "$IN_FAIL_ON" <<'PY' <<<"$report"
-        import json, sys
+        # One stdin redirection only. The previous version had a heredoc and a
+        # here-string on the same command, so bash fed the JSON to python as the
+        # script and the heredoc was discarded.
+        python - "$IN_FAIL_ON" "$report_file" <<'PY'
+        import json
+        import sys
+
         kinds = {k.strip() for k in sys.argv[1].split(",") if k.strip()}
-        report = json.load(sys.stdin)
+        with open(sys.argv[2], encoding="utf-8") as handle:
+            report = json.load(handle)
         counts = report.get("counts", {})
         hit = {k: v for k, v in counts.items() if k in kinds and v}
         if hit:
             print(f"::error::translation drift: {hit}")
             raise SystemExit(1)
-        print("no drift in the requested kinds")
+        print(f"no drift in the requested kinds ({', '.join(sorted(kinds)) or 'none'})")
         PY
+        rm -f "$report_file"
